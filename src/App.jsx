@@ -208,6 +208,14 @@ async function callClaude(systemPrompt, userPrompt, maxTokens = 1200, retries = 
       if (!res.ok) {
         let detail = "";
         try { detail = (await res.text()).slice(0, 200); } catch (_) {}
+        // サーバー側の利用上限(1日の回数制限・APIクレジット切れ)は、再試行しても無駄なので即座に打ち切る
+        if (detail.includes('"code":"daily_limit"') || detail.includes('"code":"service_unavailable"')) {
+          let msg = "しばらくしてからもう一度お試しください";
+          try { msg = JSON.parse(detail).message || msg; } catch (_) {}
+          const fatal = new Error(msg);
+          fatal.fatal = true;
+          throw fatal;
+        }
         throw new Error(`HTTP ${res.status} ${detail}`);
       }
       const resClone = res.clone();
@@ -239,6 +247,7 @@ async function callClaude(systemPrompt, userPrompt, maxTokens = 1200, retries = 
     } catch (e) {
       lastErr = e;
       lastApiError = String(e?.message || e);
+      if (e?.fatal) break;
       if (attempt < retries) {
         // レート制限(429)・混雑(529)は長めに待つ。それ以外は指数的に待つ。
         const base = (status === 429 || status === 529) ? 4000 : 600;
@@ -700,7 +709,9 @@ ${groundTruth ? `以下はこのゲームの内部真実データです。校閲
 
 // ★課金機能を一時的に無効化中。再開する時はこれをtrueに戻すだけでよい
 // (startGame内のクレジット消費チェックも別途コメントアウトしてあるので、そちらも一緒に戻すこと)
-const CREDIT_SYSTEM_SWITCH = false; // ★課金を有効にする時はここをtrueにする(HAS_BACKENDが無い環境では自動的に無効のまま)
+// ★課金のON/OFF:ビルド時の環境変数 VITE_CREDIT_SYSTEM=true の時だけ有効(未設定=無料公開)。
+// 有料化する時は、ホスティングの環境変数に VITE_CREDIT_SYSTEM=true を追加して再デプロイするだけでよい(コード変更は不要)。
+const CREDIT_SYSTEM_SWITCH = import.meta.env?.VITE_CREDIT_SYSTEM === "true";
 const CREDIT_SYSTEM_ENABLED = HAS_BACKEND && CREDIT_SYSTEM_SWITCH;
 // 1日目が終わり、2日目に進む前(クレジット不足時)に表示する煽り文章。
 const DAY1_END_TEASER_TEXT = "1日目が終わりました。まだ、誰の言葉も完全には信じられていません。占い師を騙る者、狩人のまま沈黙を守る者、そして本当に牙を隠している人狼——2日目は、疑いがようやく具体的な確信に変わっていく夜です。ここで教室を後にするには、あまりに惜しい。";
@@ -756,6 +767,7 @@ export default function JinroGame() {
   const [devForceRole, setDevForceRole] = useState(null); // 開発者用:次に始めるゲームでプレイヤーに強制する役職(nullならランダム)
   const [showProgressViewer, setShowProgressViewer] = useState(false); // 管理者用:全端末の進行状況一覧
   const [progressEntries, setProgressEntries] = useState([]);
+  const [apiUsage, setApiUsage] = useState([]);
   const [adminSecretInput, setAdminSecretInput] = useState("");
   const [showDebugLogViewer, setShowDebugLogViewer] = useState(false);
   const [debugLogList, setDebugLogList] = useState([]);
@@ -1028,6 +1040,8 @@ export default function JinroGame() {
   async function openProgressViewer() {
     setShowProgressViewer(true);
     try {
+      fetch(`/api/check-credits?action=usage&secret=${encodeURIComponent(adminSecretInput)}`)
+        .then((r) => r.json()).then((d) => setApiUsage(d.usage || [])).catch(() => {});
       const res = await fetch(`/api/check-credits?action=list_progress&secret=${encodeURIComponent(adminSecretInput)}`);
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
@@ -4880,6 +4894,17 @@ JSON形式のみ: {"text":"回答"}`;
                     <div className="rounded p-2" style={{ background: "#F0EAD9" }}><div className="text-lg font-bold" style={{ color: "#2B2620" }}>{active24h}</div><div style={{ color: "#8A8272" }}>24時間以内</div></div>
                     <div className="rounded p-2" style={{ background: "#F0EAD9" }}><div className="text-lg font-bold" style={{ color: "#2B2620" }}>{totalGames}</div><div style={{ color: "#8A8272" }}>完了ゲーム</div></div>
                   </div>
+                  {apiUsage.length > 0 && (
+                    <div className="rounded p-2 text-xs" style={{ background: "#F0EAD9", color: "#2B2620" }}>
+                      <div className="font-bold mb-1">API使用量(日本時間・直近7日)</div>
+                      {apiUsage.map((u) => (
+                        <div key={u.date} className="flex justify-between">
+                          <span>{u.date}</span>
+                          <span>{u.calls}回 / 入力{u.input.toLocaleString()} / 出力{u.output.toLocaleString()} / キャッシュ読{u.cacheRead.toLocaleString()}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   {progressEntries.length === 0 && <p className="text-sm" style={{ color: "#8A8272" }}>まだ記録がありません。</p>}
                   {progressEntries.map((e) => (
                     <div key={e.deviceId} className="rounded-lg p-2 border text-xs flex justify-between items-center" style={{ borderColor: "#D8C4B5" }}>

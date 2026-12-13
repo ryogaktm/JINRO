@@ -217,10 +217,33 @@ async function handleListProgress(req, res) {
   }
 }
 
+// 管理者用:直近7日間のAPI使用量(回数・トークン)を返す。api/claude.js が日ごとに記録している。
+async function handleUsage(req, res) {
+  if (!process.env.ADMIN_SECRET || req.query.secret !== process.env.ADMIN_SECRET) {
+    res.status(403).json({ error: "権限がありません" });
+    return;
+  }
+  try {
+    const days = [];
+    for (let i = 0; i < 7; i++) {
+      days.push(new Date(Date.now() + 9 * 3600 * 1000 - i * 86400000).toISOString().slice(0, 10)); // 日本時間
+    }
+    const rows = await Promise.all(days.map((d) => redis.hgetall(`usage:${d}`)));
+    const usage = days.map((d, i) => {
+      const r = rows[i] || {};
+      return { date: d, calls: Number(r.calls || 0), input: Number(r.input || 0), output: Number(r.output || 0), cacheRead: Number(r.cacheRead || 0), cacheWrite: Number(r.cacheWrite || 0) };
+    });
+    res.status(200).json({ usage });
+  } catch (e) {
+    res.status(500).json({ error: `取得に失敗しました: ${e.message}` });
+  }
+}
+
 export default async function handler(req, res) {
   if (req.method === "GET") {
     if (req.query.action === "list_coupons") return handleListCoupons(req, res);
     if (req.query.action === "list_progress") return handleListProgress(req, res);
+    if (req.query.action === "usage") return handleUsage(req, res);
     return handleCheck(req, res);
   }
   if (req.method === "POST") {
